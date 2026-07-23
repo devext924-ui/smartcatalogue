@@ -1,0 +1,20 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "outDir": "./dist",
+    "baseUrl": "./",
+    "rootDir": "./src",
+    "types": ["node", "jest"],
+    "resolveJsonModule": true,
+    "noEmitOnError": false,
+    // Disabled deliberately: `typecheck` (tsc --noEmit) and `build` (nest build,
+    // which wipes dist/) share this config. A persisted .tsbuildinfo from the
+    // no-emit run makes the emit run skip "unchanged" files, producing a
+    // partial dist/. Builds are fast and Turbo caches at task level anyway.
+    "incremental": false
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

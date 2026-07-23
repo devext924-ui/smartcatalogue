@@ -1,0 +1,5 @@
+# JS/TS workspaces only. The Flutter workspace under mobile/ is managed by Melos (Dart),
+# and is intentionally NOT part of the pnpm workspace.
+packages:
+  - "apps/*"
+  - "packages/*"

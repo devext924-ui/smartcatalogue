@@ -1,0 +1,18 @@
+import { type MiddlewareConsumer, Module, type NestModule } from '@nestjs/common';
+import { AppConfigModule } from './common/config/config.module';
+import { RequestIdMiddleware } from './common/http/request-id.middleware';
+import { HealthModule } from './modules/health/health.module';
+
+/**
+ * Composition root of the modular monolith. Feature modules (identity, business,
+ * catalogue, feed, ...) are registered here as they are built, each behind its
+ * own `*.public.ts` boundary (see FOLDER_STRUCTURE.md §3.2).
+ */
+@Module({
+  imports: [AppConfigModule, HealthModule],
+})
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(RequestIdMiddleware).forRoutes('*');
+  }
+}

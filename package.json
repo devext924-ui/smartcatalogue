@@ -1,0 +1,29 @@
+{
+  "name": "smartcatalogue",
+  "version": "0.0.0",
+  "private": true,
+  "description": "SmartCatalogue AI — one QR, one business, unlimited customers.",
+  "packageManager": "pnpm@9.7.0",
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "dev": "turbo run dev",
+    "gen": "turbo run gen",
+    "format": "prettier --write \"**/*.{ts,tsx,js,json,md,yml,yaml}\"",
+    "stack:up": "bash tools/stack.sh up",
+    "stack:down": "bash tools/stack.sh down",
+    "stack:logs": "bash tools/stack.sh logs",
+    "stack:ps": "bash tools/stack.sh ps",
+    "stack:reset": "bash tools/stack.sh reset"
+  },
+  "devDependencies": {
+    "prettier": "^3.3.3",
+    "turbo": "^2.0.9",
+    "typescript": "^5.5.4"
+  }
+}
