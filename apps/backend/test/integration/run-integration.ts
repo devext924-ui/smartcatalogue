@@ -8,6 +8,7 @@ import path from 'node:path';
 import { runMigrations } from '../../src/common/database/migrate';
 import { runAuthChecks } from './auth.int';
 import { startEmbeddedDb } from './harness';
+import { runRbacChecks } from './rbac.int';
 import { type CheckResult, runRlsChecks } from './rls.int';
 
 /* eslint-disable no-console */
@@ -33,6 +34,7 @@ async function main(): Promise<void> {
     const suites: { title: string; results: CheckResult[] }[] = [
       { title: 'RLS tenant isolation', results: await runRlsChecks(appUrl, db.adminUrl) },
       { title: 'Auth (OTP, JWT, refresh rotation + reuse detection)', results: await runAuthChecks(appUrl) },
+      { title: 'RBAC & tenancy (customer/cross-tenant denial)', results: await runRbacChecks(appUrl, db.adminUrl) },
     ];
 
     let failed = 0;

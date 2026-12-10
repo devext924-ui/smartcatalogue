@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { DRIZZLE, type Database } from './database.types';
-import { type DbClient, type TenantStore, tenantStorage } from './tenant-context';
+import { type TenantStore, tenantStorage } from './tenant-context';
 
 export interface TenantScope {
   userId?: string;
@@ -27,8 +27,12 @@ export interface TenantScope {
 export class DatabaseService {
   constructor(@Inject(DRIZZLE) private readonly rootDb: Database) {}
 
-  /** The active query handle: tenant transaction if scoped, else the root client. */
-  get db(): DbClient {
+  /**
+   * The active query handle: the tenant-scoped transaction if a scope is active,
+   * else the root client. Typed as `Database` for ergonomic query building — a
+   * transaction exposes the identical query surface at runtime.
+   */
+  get db(): Database {
     return tenantStorage.getStore()?.tx ?? this.rootDb;
   }
 

@@ -112,7 +112,10 @@ pnpm -w stack:up
 
 Implementation follows the [roadmap](docs/product/ROADMAP.md). Completed slices:
 - **M0.1** — monorepo scaffold, typed config, health endpoint, CI, local stack.
-- **M0.2a** — database layer (Drizzle), Identity + Business schemas, Row-Level-Security tenant isolation proven in CI.
+- **M0.2** — three-wall security foundation, all proven Docker-free in CI (`test:int`, 24 checks):
+  - **a** database layer (Drizzle) + Row-Level-Security tenant isolation;
+  - **b** auth — OTP + Google OAuth, JWT access + rotating refresh with reuse detection;
+  - **c** RBAC guard + HTTP tenancy interceptor + RBAC/cross-tenant negative-test gate.
 
 ## License
 

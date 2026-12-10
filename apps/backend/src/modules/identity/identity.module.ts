@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AppConfigService } from '../../common/config/app-config.service';
+import { AccessService } from './application/access.service';
 import { AuthService } from './application/auth.service';
 import { type GoogleIdTokenVerifier, JoseGoogleVerifier } from './application/google-verifier';
 import { type OtpStore, OtpService } from './application/otp.service';
@@ -72,7 +73,8 @@ import { AuthController } from './interface/auth.controller';
       },
     },
     AuthService,
+    AccessService,
   ],
-  exports: [IdentityRepository, TokenService],
+  exports: [IdentityRepository, TokenService, AccessService],
 })
 export class IdentityModule {}

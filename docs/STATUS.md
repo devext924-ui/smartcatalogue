@@ -19,7 +19,9 @@
 | 8 | [Folder Structure](architecture/FOLDER_STRUCTURE.md) | ✅ Approved |
 | 9 | [Development Roadmap](product/ROADMAP.md) | ✅ Approved |
 | 10 | Implementation — **slice M0.1** (foundation scaffold) | ✅ Built & verified |
-| 10 | Implementation — **slice M0.2a** (database + RLS) | 🟡 **Built & verified — awaiting review** |
+| 10 | Implementation — **slice M0.2a** (database + RLS) | ✅ Built & verified |
+| 10 | Implementation — **slice M0.2b** (auth: OTP/OAuth/JWT) | ✅ Built & verified |
+| 10 | Implementation — **slice M0.2c** (RBAC + tenancy + gate) | ✅ Built & verified — **M0.2 exit gate met** |
 
 **Working mode agreed:** implementation proceeds in small, reviewable slices; each slice is approved before the next begins.
 
@@ -94,9 +96,53 @@ cross-tenant SELECT → 0 rows · cross-tenant INSERT → rejected by `WITH CHEC
 no-scope → default-deny · in-tenant write succeeds and stays isolated. Lint,
 typecheck, 9 unit tests, build all green. **Wired as a required CI security gate.**
 
-**Deliberately NOT built yet:** auth (OTP/OAuth/JWT), RBAC guard, HTTP tenancy
-middleware, RLS on `businesses`/auth tables, queue, storage, design system,
-Flutter apps, web admin.
+---
+
+## 3b. What exists in code (slice M0.2b — authentication)
+
+```
+apps/backend/src/modules/identity/
+  application/
+    crypto.util.ts            random tokens, SHA-256, HMAC, constant-time compare
+    token.service.ts          HS256 access tokens (jose) + spec
+    refresh-token.service.ts  rotating refresh + reuse detection (family burn) + spec
+    otp.service.ts            HMAC+pepper OTP, attempt-capped, const-time + spec
+    google-verifier.ts        Google JWKS verifier port + jose adapter
+    auth.service.ts           flows: OTP, Google, refresh, logout; token issuance
+  infrastructure/identity.repository.ts   users/oauth/refresh/otp data access (root client)
+  interface/auth.controller.ts + auth.dto.ts   /api/v1/auth/{otp/request,otp/verify,oauth/google,refresh,logout}
+  identity.module.ts          factories wire config + adapt repo to store ports
+```
+
+- Access tokens are identity-only (authz resolved per request → instant revocation).
+- Refresh rotation with **reuse detection**: replay of a rotated token burns the family.
+- OTP codes: random, HMAC-with-pepper at rest, bound to challenge, attempt-capped, const-time.
+- jose pinned to **v5** (dual CJS/ESM) — v6 is ESM-only and breaks the CJS build on Node 20.
+- `OTP_DEV_ECHO` returns the code in non-prod; env validation forbids it in production.
+
+## 3c. What exists in code (slice M0.2c — RBAC + HTTP tenancy)
+
+```
+apps/backend/src/common/auth/
+  principal.ts            Principal, request augmentation, @CurrentUser
+  roles.decorator.ts      @Roles(...) + ROLES_KEY (owner|manager|staff)
+  jwt-auth.guard.ts       authN: Bearer -> verify -> req.principal (401)
+  roles.guard.ts          authZ: resolve membership in :businessId, enforce roles (403)
+  tenancy.interceptor.ts  wraps handler in runInTenantScope -> RLS-scoped queries
+apps/backend/src/modules/identity/application/access.service.ts   RLS-scoped role resolver
+apps/backend/src/modules/business/                 MembersService + MembersController
+  interface: GET /api/v1/businesses/:businessId/members  (owner|manager only)
+```
+
+**M0.2 exit gate — MET & proven in CI:** the `test:int` suite (embedded Postgres,
+Docker-free) runs **24 checks** across three walls — RLS isolation (6), auth incl.
+refresh reuse detection (8), and RBAC/tenancy negatives (10): a customer and any
+cross-tenant actor are denied admin access; a manager is denied owner-only routes;
+missing/invalid tokens → 401. Wired as a required CI security gate.
+
+**Deliberately NOT built yet:** RLS on `businesses`/auth tables (public-read +
+owner-write policies), rate limiting, SMS/email OTP delivery adapter, queue,
+storage, design system, Flutter apps, web admin.
 
 ---
 
@@ -146,26 +192,29 @@ curl http://localhost:3000/api/health/ready    # readiness (DB probe)
 6. **RLS custom-GUC empty-string trap.** Once `set_config('app.current_business_id', …, true)` runs on a (pooled) connection, the variable's *reset* value becomes `''` (empty string), **not** `NULL` — a PostgreSQL quirk. A later unscoped query then evaluated `''::uuid` and raised `22P02`. **Fix:** every policy coerces with `nullif(current_setting(…, true), '')::uuid`, so "no scope" is a clean default-deny. Keep this pattern on all future tenant tables.
 7. The app role **must** be non-superuser with `NOBYPASSRLS` — a superuser/table-owner silently bypasses RLS. `migrate.ts` provisions `app_user` accordingly.
 
+**M0.2b/c:**
+8. **jose v6 is ESM-only** (`"type":"module"`, no `require` export) → `ERR_REQUIRE_ESM` under the CommonJS Nest build on Node 20.11. Pinned to **jose@^5** (dual CJS/ESM). Watch this when adding any dep.
+9. Nest DI needs `emitDecoratorMetadata`, which esbuild/tsx does **not** emit — so the `test:int` harness (tsx + embedded-postgres, ESM) can't bootstrap the real Nest container. The RBAC suite therefore drives the guards/services **directly** against a real RLS-backed DB (constructs `RolesGuard`/`AccessService`, calls `canActivate`) rather than via HTTP. Full-HTTP e2e would need ts-jest + a Postgres **service container** (deferred; Docker is gone locally anyway).
+10. A private field and a public method both named `refresh` on `AuthService` clashed (TS2300). Field renamed to `refreshTokens`.
+
 ---
 
-## 6. Next up — rest of M0.2 (Auth & RBAC)
+## 6. Next up — M0.3 (Queue, Events & Storage)
 
-**✅ M0.2a (done, this session):** ORM decision (ADR-012) · Identity + Business
-migrations · RLS policies + GUC reset · `app_user` role · tenant-scope mechanism ·
-embedded-postgres RLS proof wired as a CI gate.
+**✅ M0.2 COMPLETE (this session):** database + RLS (M0.2a), auth (M0.2b), RBAC +
+tenancy + the security-gate negative suite (M0.2c). Exit gate met and proven in CI.
 
-**▶ M0.2b — Auth (next slice):**
-1. OTP (phone/email) + Google OAuth sign-in.
-2. JWT **access** tokens + **rotating refresh with reuse detection** (family revocation via `refresh_tokens.family_id`).
-3. Endpoints + request/response envelopes per [API_DESIGN.md](architecture/API_DESIGN.md); hash OTP/refresh tokens at rest (columns already exist).
+**▶ M0.3 — async + storage foundation:**
+1. BullMQ queue + Redis connection; a worker tier process; a trivial job round-trip.
+2. Domain event bus (in-process now, outbox-ready) — the engagement flywheel's spine.
+3. Object storage (S3/MinIO) adapter + presigned uploads.
+4. Health `ready` probe extended to Redis.
 
-**▶ M0.2c — RBAC & HTTP tenancy:**
-4. `@Roles()` decorator + guard resolving the business-scoped role from `memberships`.
-5. **Tenancy interceptor/middleware**: resolve `/businesses/{businessId}` scope → wrap the request in `DatabaseService.runInTenantScope()` so the GUCs are set (the mechanism is already built in M0.2a).
-6. RLS policies for `businesses` (public-read + owner-write) and the user-scoped auth tables.
-7. **🔒 RBAC negative-test suite** — customer token → `403` on every admin route, cross-tenant access → `403/404`; added to the `security-gates` CI job (which now already runs the RLS proof).
-
-**Exit gate for M0.2:** a customer principal is provably unable to reach any admin capability or another tenant's data, enforced at three layers (guard → query scoping → RLS) and proven by automated tests in CI. *(DB layer proven in M0.2a.)*
+**Small follow-ups carried from M0.2 (do early in M0.3 or a M0.2d):**
+- RLS policies for `businesses` (public-read + owner-write) and user-scoped auth tables.
+- Rate limiting on auth routes (OTP request/verify, refresh) — abuse surface.
+- SMS/email OTP **delivery** adapter (currently dev-echo only); wire into notifications.
+- Replace per-request DB role lookups with a short-TTL cache once Redis lands.
 
 ---
 

@@ -42,11 +42,12 @@ jobs:
         run: pnpm build
 
   # Security gates — required by branch protection. Grows as features land:
-  #   - [M0.2a] RLS tenant-isolation proof (this job)       ✅
-  #   - [M0.2c] RBAC negative tests (customer token -> 403 on every admin route)
-  #   - dependency & secret scanning
+  #   - [M0.2a] RLS tenant-isolation proof                  ✅
+  #   - [M0.2b] Auth: OTP + JWT + refresh rotation/reuse    ✅
+  #   - [M0.2c] RBAC negative tests (customer/cross-tenant -> denied) ✅
+  #   - dependency & secret scanning (later)
   security-gates:
-    name: Security gates (tenant isolation / RBAC)
+    name: Security gates (tenant isolation / auth / RBAC)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,7 +63,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Boots an embedded PostgreSQL (no Docker/service container) and proves
-      # cross-tenant reads/writes are blocked at the database (RLS) layer.
-      - name: RLS tenant-isolation tests
+      # Boots an embedded PostgreSQL (no Docker/service container) and proves:
+      #   RLS blocks cross-tenant reads/writes; auth mints/rotates tokens with
+      #   reuse detection; customers and cross-tenant actors are denied admin.
+      - name: Security integration tests (RLS · auth · RBAC)
         run: pnpm --filter @smartcatalogue/backend test:int
