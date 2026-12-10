@@ -41,14 +41,28 @@ jobs:
       - name: Build
         run: pnpm build
 
-  # Placeholder for the security gates that become required as features land:
-  #   - RBAC negative-test suite (customer token -> 403 on every admin route) — M0.2
+  # Security gates — required by branch protection. Grows as features land:
+  #   - [M0.2a] RLS tenant-isolation proof (this job)       ✅
+  #   - [M0.2c] RBAC negative tests (customer token -> 403 on every admin route)
   #   - dependency & secret scanning
-  # Kept as a named job now so branch-protection can require it from day one.
   security-gates:
-    name: Security gates (RBAC negatives, scanning)
+    name: Security gates (tenant isolation / RBAC)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Not yet enforced
-        run: echo "Security gates are wired in from slice M0.2 (auth/RBAC)."
+
+      - name: Enable Corepack (pnpm)
+        run: corepack enable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Boots an embedded PostgreSQL (no Docker/service container) and proves
+      # cross-tenant reads/writes are blocked at the database (RLS) layer.
+      - name: RLS tenant-isolation tests
+        run: pnpm --filter @smartcatalogue/backend test:int

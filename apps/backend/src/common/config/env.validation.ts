@@ -22,6 +22,12 @@ export const envSchema = z.object({
         .filter((origin) => origin.length > 0),
     ),
   LOG_LEVEL: z.enum(['error', 'warn', 'info', 'debug', 'verbose']).default('info'),
+
+  // Application DB connection — the non-superuser, RLS-subject role.
+  DATABASE_URL: z.string().url(),
+  // Owner/superuser connection, used only by the migration runner. Optional at
+  // app runtime (the app never connects as owner).
+  DATABASE_ADMIN_URL: z.string().url().optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

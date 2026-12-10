@@ -316,6 +316,7 @@ Modules communicate **synchronously via interfaces** for queries and **asynchron
 | ADR-09 | **WhatsApp official Business API via BSP**; **Branch/Install-Referrer** for deferred deep links (FDL is gone) | Proposed |
 | ADR-10 | **Shared-schema multi-tenancy** with RBAC + query-scoping + RLS (defense-in-depth) | Proposed |
 | ADR-11 | **Razorpay + Stripe** behind a provider interface (subscriptions only) | Proposed |
+| ADR-12 | **Drizzle ORM** (over Prisma) on the `postgres.js` driver — for per-transaction RLS session GUCs. See [ADR-012-orm.md](./ADR-012-orm.md) | **Accepted (M0.2a)** |
 
 ---
 

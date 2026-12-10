@@ -1,5 +1,6 @@
 import { type MiddlewareConsumer, Module, type NestModule } from '@nestjs/common';
 import { AppConfigModule } from './common/config/config.module';
+import { DatabaseModule } from './common/database/database.module';
 import { RequestIdMiddleware } from './common/http/request-id.middleware';
 import { HealthModule } from './modules/health/health.module';
 
@@ -9,7 +10,7 @@ import { HealthModule } from './modules/health/health.module';
  * own `*.public.ts` boundary (see FOLDER_STRUCTURE.md §3.2).
  */
 @Module({
-  imports: [AppConfigModule, HealthModule],
+  imports: [AppConfigModule, DatabaseModule, HealthModule],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
