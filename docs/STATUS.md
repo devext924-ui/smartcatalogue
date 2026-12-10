@@ -135,10 +135,17 @@ apps/backend/src/modules/business/                 MembersService + MembersContr
 ```
 
 **M0.2 exit gate — MET & proven in CI:** the `test:int` suite (embedded Postgres,
-Docker-free) runs **24 checks** across three walls — RLS isolation (6), auth incl.
-refresh reuse detection (8), and RBAC/tenancy negatives (10): a customer and any
-cross-tenant actor are denied admin access; a manager is denied owner-only routes;
-missing/invalid tokens → 401. Wired as a required CI security gate.
+Docker-free) runs **26 checks** across three walls — RLS isolation (6), auth incl.
+refresh reuse detection + concurrency (10), and RBAC/tenancy negatives (10): a
+customer and any cross-tenant actor are denied admin access; a manager is denied
+owner-only routes; missing/invalid tokens → 401. Wired as a required CI security gate.
+
+**Adversarial security review (14-agent workflow) — 3 findings fixed:** an OTP
+attempt-cap TOCTOU (concurrent verifies bypassed the 5-try cap → brute-force), a
+non-atomic refresh rotation (concurrent rotations minted two live tokens), and a
+lost-update in the attempt counter. All three are now atomic single-statement
+DB operations and are **regression-proven under real concurrency** (20 parallel
+OTP guesses → exactly 5 reach compare; 2 parallel rotations → exactly 1 succeeds).
 
 **Deliberately NOT built yet:** RLS on `businesses`/auth tables (public-read +
 owner-write policies), rate limiting, SMS/email OTP delivery adapter, queue,
@@ -196,6 +203,13 @@ curl http://localhost:3000/api/health/ready    # readiness (DB probe)
 8. **jose v6 is ESM-only** (`"type":"module"`, no `require` export) → `ERR_REQUIRE_ESM` under the CommonJS Nest build on Node 20.11. Pinned to **jose@^5** (dual CJS/ESM). Watch this when adding any dep.
 9. Nest DI needs `emitDecoratorMetadata`, which esbuild/tsx does **not** emit — so the `test:int` harness (tsx + embedded-postgres, ESM) can't bootstrap the real Nest container. The RBAC suite therefore drives the guards/services **directly** against a real RLS-backed DB (constructs `RolesGuard`/`AccessService`, calls `canActivate`) rather than via HTTP. Full-HTTP e2e would need ts-jest + a Postgres **service container** (deferred; Docker is gone locally anyway).
 10. A private field and a public method both named `refresh` on `AuthService` clashed (TS2300). Field renamed to `refreshTokens`.
+
+**M0.2 security-review fixes (concurrency/atomicity):**
+11. **OTP attempt-cap TOCTOU (critical).** `verify()` did read → check-cap → compare → increment as separate awaited calls, so N concurrent verifies all read `attempts=0` and bypassed the 5-try cap (brute-force of a 6-digit code). **Fix:** a single atomic `UPDATE otp_challenges SET attempts = attempts+1 WHERE … AND attempts < max RETURNING code_hash` gates every guess; consumption is a second atomic conditional UPDATE. Proven: 20 concurrent guesses → exactly 5 reach the compare.
+12. **Refresh rotation TOCTOU (high).** `rotate()` did find → revoke → issue non-atomically, so concurrent rotations of one token minted two live tokens. **Fix:** `revoke` is now conditional (`WHERE revoked_at IS NULL`) and returns affected rows; 0 rows ⇒ another request already rotated ⇒ treat as reuse and burn the family. Proven: 2 concurrent rotations → exactly 1 succeeds.
+13. **Lost-update in attempt counter (high).** The old `incrementOtpAttempts` was a read-then-write; folded into the atomic `registerOtpAttempt` statement (#11).
+
+> Review also surfaced accepted deferrals (not bugs in M0.2): `businesses`/auth-table RLS, auth-route rate limiting, access-token denylist on logout — tracked in §6 follow-ups.
 
 ---
 

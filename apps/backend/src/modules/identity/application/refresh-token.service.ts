@@ -23,7 +23,13 @@ export interface CreateRefreshTokenInput {
 export interface RefreshTokenStore {
   create(input: CreateRefreshTokenInput): Promise<void>;
   findByHash(tokenHash: string): Promise<RefreshTokenRecord | null>;
-  revoke(id: string, at: Date): Promise<void>;
+  /**
+   * Atomically revokes the token ONLY if it is currently active. Returns the
+   * number of rows affected (1 = this call won the rotation, 0 = another
+   * concurrent request already revoked it). This atomicity is what makes
+   * rotation single-use under concurrency.
+   */
+  revoke(id: string, at: Date): Promise<number>;
   revokeFamily(familyId: string, at: Date): Promise<void>;
 }
 
@@ -99,7 +105,19 @@ export class RefreshTokenService {
       throw new RefreshTokenError('expired', 'Refresh token has expired.');
     }
 
-    await this.store.revoke(record.id, now);
+    // Atomic single-use: only the request that actually flips revoked_at (1 row)
+    // may rotate. If two requests race with the same token, the loser sees 0
+    // rows — that is a concurrent double-spend of one token, so we treat it like
+    // reuse and burn the family rather than minting a second live token.
+    const revoked = await this.store.revoke(record.id, now);
+    if (revoked === 0) {
+      await this.store.revokeFamily(record.familyId, now);
+      throw new RefreshTokenError(
+        'reuse',
+        'Refresh token was already used; the session has been revoked.',
+      );
+    }
+
     const next = await this.issue(record.userId, record.familyId);
     return { userId: record.userId, ...next };
   }

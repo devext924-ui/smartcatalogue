@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNull, lt, sql } from 'drizzle-orm';
 import { DatabaseService } from '../../../common/database/database.service';
 import { uuidv7 } from '../../../common/ids/uuid';
-import type { CreateOtpInput, OtpRecord } from '../application/otp.service';
+import type { CreateOtpInput, OtpAttempt, OtpStatus, OtpTarget } from '../application/otp.service';
 import type { CreateRefreshTokenInput, RefreshTokenRecord } from '../application/refresh-token.service';
 import { oauthIdentities, otpChallenges, refreshTokens, users } from './identity.schema';
 
@@ -127,8 +127,13 @@ export class IdentityRepository {
     return rows[0] ?? null;
   }
 
-  async revokeRefresh(id: string, at: Date): Promise<void> {
-    await this.db.update(refreshTokens).set({ revokedAt: at }).where(eq(refreshTokens.id, id));
+  async revokeRefresh(id: string, at: Date): Promise<number> {
+    const rows = await this.db
+      .update(refreshTokens)
+      .set({ revokedAt: at })
+      .where(and(eq(refreshTokens.id, id), isNull(refreshTokens.revokedAt)))
+      .returning({ id: refreshTokens.id });
+    return rows.length;
   }
 
   async revokeRefreshFamily(familyId: string, at: Date): Promise<void> {
@@ -150,34 +155,53 @@ export class IdentityRepository {
     });
   }
 
-  async findOtpById(id: string): Promise<OtpRecord | null> {
+  async registerOtpAttempt(id: string, maxAttempts: number): Promise<OtpAttempt | null> {
+    // Single atomic conditional UPDATE: the row lock serialises concurrent
+    // verifies, so at most `maxAttempts` guesses can ever pass the gate.
     const rows = await this.db
-      .select({
-        id: otpChallenges.id,
+      .update(otpChallenges)
+      .set({ attempts: sql`${otpChallenges.attempts} + 1` })
+      .where(
+        and(
+          eq(otpChallenges.id, id),
+          isNull(otpChallenges.consumedAt),
+          gt(otpChallenges.expiresAt, sql`now()`),
+          lt(otpChallenges.attempts, maxAttempts),
+        ),
+      )
+      .returning({
+        codeHash: otpChallenges.codeHash,
         phoneE164: otpChallenges.phoneE164,
         email: otpChallenges.email,
-        codeHash: otpChallenges.codeHash,
-        attempts: otpChallenges.attempts,
-        expiresAt: otpChallenges.expiresAt,
+      });
+    return rows[0] ?? null;
+  }
+
+  async consumeOtpIfActive(id: string): Promise<OtpTarget | null> {
+    const rows = await this.db
+      .update(otpChallenges)
+      .set({ consumedAt: sql`now()` })
+      .where(and(eq(otpChallenges.id, id), isNull(otpChallenges.consumedAt)))
+      .returning({ phoneE164: otpChallenges.phoneE164, email: otpChallenges.email });
+    return rows[0] ?? null;
+  }
+
+  async describeOtp(id: string): Promise<OtpStatus | null> {
+    const rows = await this.db
+      .select({
         consumedAt: otpChallenges.consumedAt,
+        expiresAt: otpChallenges.expiresAt,
+        attempts: otpChallenges.attempts,
       })
       .from(otpChallenges)
       .where(eq(otpChallenges.id, id))
       .limit(1);
-    return rows[0] ?? null;
-  }
-
-  async incrementOtpAttempts(id: string): Promise<void> {
-    const rows = await this.db
-      .select({ attempts: otpChallenges.attempts })
-      .from(otpChallenges)
-      .where(eq(otpChallenges.id, id))
-      .limit(1);
-    const attempts = (rows[0]?.attempts ?? 0) + 1;
-    await this.db.update(otpChallenges).set({ attempts }).where(eq(otpChallenges.id, id));
-  }
-
-  async consumeOtp(id: string, at: Date): Promise<void> {
-    await this.db.update(otpChallenges).set({ consumedAt: at }).where(eq(otpChallenges.id, id));
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      consumed: row.consumedAt !== null,
+      expired: row.expiresAt.getTime() <= Date.now(),
+      attempts: row.attempts,
+    };
   }
 }

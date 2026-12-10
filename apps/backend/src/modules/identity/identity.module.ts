@@ -52,9 +52,9 @@ import { AuthController } from './interface/auth.controller';
       useFactory: (repo: IdentityRepository, config: AppConfigService): OtpService => {
         const store: OtpStore = {
           create: (input) => repo.createOtp(input),
-          findById: (id) => repo.findOtpById(id),
-          incrementAttempts: (id) => repo.incrementOtpAttempts(id),
-          consume: (id, at) => repo.consumeOtp(id, at),
+          registerAttempt: (id, max) => repo.registerOtpAttempt(id, max),
+          consumeIfActive: (id) => repo.consumeOtpIfActive(id),
+          describe: (id) => repo.describeOtp(id),
         };
         return new OtpService(store, {
           pepper: config.get('OTP_PEPPER'),

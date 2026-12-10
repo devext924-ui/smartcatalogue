@@ -1,17 +1,27 @@
 import {
   type CreateOtpInput,
+  type OtpAttempt,
   OtpError,
-  type OtpRecord,
   OtpService,
+  type OtpStatus,
   type OtpStore,
+  type OtpTarget,
 } from './otp.service';
 
+interface StoredOtp {
+  phoneE164: string | null;
+  email: string | null;
+  codeHash: string;
+  attempts: number;
+  expiresAt: Date;
+  consumedAt: Date | null;
+}
+
 class FakeOtpStore implements OtpStore {
-  readonly records = new Map<string, OtpRecord>();
+  readonly records = new Map<string, StoredOtp>();
 
   create(input: CreateOtpInput): Promise<void> {
     this.records.set(input.id, {
-      id: input.id,
       phoneE164: input.phoneE164,
       email: input.email,
       codeHash: input.codeHash,
@@ -22,20 +32,34 @@ class FakeOtpStore implements OtpStore {
     return Promise.resolve();
   }
 
-  findById(id: string): Promise<OtpRecord | null> {
-    return Promise.resolve(this.records.get(id) ?? null);
+  registerAttempt(id: string, maxAttempts: number): Promise<OtpAttempt | null> {
+    const record = this.records.get(id);
+    if (!record || record.consumedAt !== null) return Promise.resolve(null);
+    if (record.expiresAt.getTime() <= Date.now()) return Promise.resolve(null);
+    if (record.attempts >= maxAttempts) return Promise.resolve(null);
+    record.attempts += 1;
+    return Promise.resolve({
+      codeHash: record.codeHash,
+      phoneE164: record.phoneE164,
+      email: record.email,
+    });
   }
 
-  incrementAttempts(id: string): Promise<void> {
+  consumeIfActive(id: string): Promise<OtpTarget | null> {
     const record = this.records.get(id);
-    if (record) record.attempts += 1;
-    return Promise.resolve();
+    if (!record || record.consumedAt !== null) return Promise.resolve(null);
+    record.consumedAt = new Date();
+    return Promise.resolve({ phoneE164: record.phoneE164, email: record.email });
   }
 
-  consume(id: string, at: Date): Promise<void> {
+  describe(id: string): Promise<OtpStatus | null> {
     const record = this.records.get(id);
-    if (record) record.consumedAt = at;
-    return Promise.resolve();
+    if (!record) return Promise.resolve(null);
+    return Promise.resolve({
+      consumed: record.consumedAt !== null,
+      expired: record.expiresAt.getTime() <= Date.now(),
+      attempts: record.attempts,
+    });
   }
 }
 

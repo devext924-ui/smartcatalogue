@@ -18,10 +18,11 @@ class FakeStore implements RefreshTokenStore {
     return Promise.resolve([...this.records.values()].find((r) => r.tokenHash === tokenHash) ?? null);
   }
 
-  revoke(id: string, at: Date): Promise<void> {
+  revoke(id: string, at: Date): Promise<number> {
     const record = this.records.get(id);
-    if (record) record.revokedAt = at;
-    return Promise.resolve();
+    if (!record || record.revokedAt !== null) return Promise.resolve(0);
+    record.revokedAt = at;
+    return Promise.resolve(1);
   }
 
   revokeFamily(familyId: string, at: Date): Promise<void> {
@@ -76,6 +77,31 @@ describe('RefreshTokenService', () => {
 
   it('rejects an unrecognised token', async () => {
     await expect(service.rotate('not-a-real-token')).rejects.toMatchObject({ reason: 'invalid' });
+  });
+
+  it('treats a lost rotation race (revoke affects 0 rows) as reuse and burns the family', async () => {
+    const burned: string[] = [];
+    const raceStore: RefreshTokenStore = {
+      create: () => Promise.resolve(),
+      // Found active at read time, but another concurrent request already revoked it.
+      findByHash: () =>
+        Promise.resolve({
+          id: 'r1',
+          userId: 'u1',
+          familyId: 'fam1',
+          tokenHash: 'h',
+          expiresAt: new Date(Date.now() + 10_000),
+          revokedAt: null,
+        }),
+      revoke: () => Promise.resolve(0),
+      revokeFamily: (familyId) => {
+        burned.push(familyId);
+        return Promise.resolve();
+      },
+    };
+    const raceService = new RefreshTokenService(raceStore, 30);
+    await expect(raceService.rotate('whatever')).rejects.toMatchObject({ reason: 'reuse' });
+    expect(burned).toContain('fam1');
   });
 
   it('rejects an expired token', async () => {

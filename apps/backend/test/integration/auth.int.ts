@@ -14,6 +14,20 @@ import { TokenService } from '../../src/modules/identity/application/token.servi
 import { IdentityRepository } from '../../src/modules/identity/infrastructure/identity.repository';
 import type { CheckResult } from './rls.int';
 
+function wrongCode(code: string): string {
+  const firstDigit = Number(code[0]);
+  return `${(firstDigit + 1) % 10}${code.slice(1)}`;
+}
+
+function rejectionReason(outcome: PromiseSettledResult<unknown>): string {
+  if (outcome.status !== 'rejected') return 'fulfilled';
+  const { reason } = outcome;
+  if (reason && typeof reason === 'object' && 'reason' in reason) {
+    return String((reason as { reason: unknown }).reason);
+  }
+  return 'other';
+}
+
 /**
  * Exercises the full auth stack against a real database: OTP sign-in mints
  * tokens, refresh rotates them, and reuse of a rotated token burns the family.
@@ -43,9 +57,9 @@ export async function runAuthChecks(appUrl: string): Promise<CheckResult[]> {
   const refresh = new RefreshTokenService(refreshStore, 30);
   const otpStore: OtpStore = {
     create: (i) => repo.createOtp(i),
-    findById: (id) => repo.findOtpById(id),
-    incrementAttempts: (id) => repo.incrementOtpAttempts(id),
-    consume: (id, at) => repo.consumeOtp(id, at),
+    registerAttempt: (id, max) => repo.registerOtpAttempt(id, max),
+    consumeIfActive: (id) => repo.consumeOtpIfActive(id),
+    describe: (id) => repo.describeOtp(id),
   };
   const otp = new OtpService(otpStore, {
     pepper: 'integration-test-otp-pepper',
@@ -105,6 +119,38 @@ export async function runAuthChecks(appUrl: string): Promise<CheckResult[]> {
       googleDisabled = error instanceof GoogleOAuthNotConfiguredError;
     }
     record('google sign-in 501s when unconfigured', googleDisabled);
+
+    // 8. OTP attempt cap holds under concurrency (atomic gate — no TOCTOU).
+    //    Fire 20 concurrent WRONG guesses: with the bug, all 20 reach the code
+    //    compare ('mismatch'); fixed, at most maxAttempts (5) pass the gate and
+    //    the rest are rejected 'too_many_attempts'.
+    const brute = await auth.requestOtp('email', 'brute@example.test');
+    const wrong = wrongCode(brute.code ?? '000000');
+    const concurrentVerifies = await Promise.allSettled(
+      Array.from({ length: 20 }, () => auth.verifyOtp(brute.challengeId, wrong)),
+    );
+    const passedGate = concurrentVerifies.filter((o) => rejectionReason(o) === 'mismatch').length;
+    const allRejected = concurrentVerifies.every((o) => o.status === 'rejected');
+    record(
+      'OTP cap holds under 20 concurrent verifies (<= maxAttempts reach compare)',
+      allRejected && passedGate >= 1 && passedGate <= 5,
+      `reachedCompare=${passedGate}/20`,
+    );
+
+    // 9. Concurrent rotation of ONE refresh token never yields two live tokens.
+    const raceSignin = await auth.requestOtp('phone', '+911234509876');
+    const racePair = await auth.verifyOtp(raceSignin.challengeId, raceSignin.code ?? '');
+    const concurrentRefresh = await Promise.allSettled([
+      auth.refresh(racePair.refreshToken),
+      auth.refresh(racePair.refreshToken),
+    ]);
+    const fulfilled = concurrentRefresh.filter((o) => o.status === 'fulfilled').length;
+    const reuseRejected = concurrentRefresh.filter((o) => rejectionReason(o) === 'reuse').length;
+    record(
+      'concurrent refresh of one token yields at most one rotation',
+      fulfilled <= 1 && reuseRejected >= 1,
+      `fulfilled=${fulfilled} reuse=${reuseRejected}`,
+    );
   } finally {
     await client.end({ timeout: 5 });
   }

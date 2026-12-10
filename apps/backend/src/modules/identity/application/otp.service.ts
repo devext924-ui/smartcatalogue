@@ -12,16 +12,6 @@ export interface OtpConfig {
   devEcho: boolean;
 }
 
-export interface OtpRecord {
-  id: string;
-  phoneE164: string | null;
-  email: string | null;
-  codeHash: string;
-  attempts: number;
-  expiresAt: Date;
-  consumedAt: Date | null;
-}
-
 export interface CreateOtpInput {
   id: string;
   phoneE164: string | null;
@@ -30,12 +20,40 @@ export interface CreateOtpInput {
   expiresAt: Date;
 }
 
-/** Persistence port for OTP challenges (implemented by IdentityRepository). */
+/** The code hash + target of a challenge, returned when an attempt is registered. */
+export interface OtpAttempt {
+  codeHash: string;
+  phoneE164: string | null;
+  email: string | null;
+}
+
+/** Advisory status of a challenge, used ONLY to choose an error code. */
+export interface OtpStatus {
+  consumed: boolean;
+  expired: boolean;
+  attempts: number;
+}
+
+/**
+ * Persistence port for OTP challenges (implemented by IdentityRepository).
+ *
+ * The verification-critical operations are ATOMIC in the database so the
+ * attempt cap and single-use consumption hold under concurrent requests (a
+ * read-check-then-write split is brute-forceable via a TOCTOU race).
+ */
 export interface OtpStore {
   create(input: CreateOtpInput): Promise<void>;
-  findById(id: string): Promise<OtpRecord | null>;
-  incrementAttempts(id: string): Promise<void>;
-  consume(id: string, at: Date): Promise<void>;
+  /**
+   * Atomically, in one statement: if the challenge is active (not consumed, not
+   * expired) AND under the attempt cap, increment attempts and return the row;
+   * otherwise return null. This is the brute-force gate — it must be a single
+   * conditional UPDATE, not a read followed by an increment.
+   */
+  registerAttempt(id: string, maxAttempts: number): Promise<OtpAttempt | null>;
+  /** Atomically consume the challenge if still unconsumed; null if already consumed. */
+  consumeIfActive(id: string): Promise<OtpTarget | null>;
+  /** Advisory status for error mapping only — never the security decision. */
+  describe(id: string): Promise<OtpStatus | null>;
 }
 
 export type OtpFailureReason =
@@ -97,20 +115,30 @@ export class OtpService {
   }
 
   async verify(challengeId: string, code: string): Promise<OtpTarget> {
-    const record = await this.store.findById(challengeId);
-    if (!record) throw new OtpError('invalid');
-    if (record.consumedAt !== null) throw new OtpError('consumed');
-    if (record.attempts >= this.config.maxAttempts) throw new OtpError('too_many_attempts');
-    if (record.expiresAt.getTime() <= Date.now()) throw new OtpError('expired');
+    // Atomic gate: consumes one attempt iff the challenge is active and under the
+    // cap. A null result means the challenge is gone/expired/consumed/over-cap —
+    // the security decision is made here, atomically, before we touch the code.
+    const attempt = await this.store.registerAttempt(challengeId, this.config.maxAttempts);
+    if (!attempt) {
+      throw this.classifyFailure(await this.store.describe(challengeId));
+    }
 
-    const expected = this.hash(challengeId, code);
-    if (!timingSafeEqualHex(expected, record.codeHash)) {
-      await this.store.incrementAttempts(challengeId);
+    if (!timingSafeEqualHex(this.hash(challengeId, code), attempt.codeHash)) {
       throw new OtpError('mismatch');
     }
 
-    await this.store.consume(challengeId, new Date());
-    return { phoneE164: record.phoneE164, email: record.email };
+    // Atomic single-use: only one concurrent correct guess may consume.
+    const target = await this.store.consumeIfActive(challengeId);
+    if (!target) throw new OtpError('consumed');
+    return target;
+  }
+
+  private classifyFailure(status: OtpStatus | null): OtpError {
+    if (!status) return new OtpError('invalid');
+    if (status.consumed) return new OtpError('consumed');
+    if (status.expired) return new OtpError('expired');
+    if (status.attempts >= this.config.maxAttempts) return new OtpError('too_many_attempts');
+    return new OtpError('invalid');
   }
 
   private hash(challengeId: string, code: string): string {
