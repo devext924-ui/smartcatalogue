@@ -6,8 +6,9 @@
  */
 import path from 'node:path';
 import { runMigrations } from '../../src/common/database/migrate';
+import { runAuthChecks } from './auth.int';
 import { startEmbeddedDb } from './harness';
-import { runRlsChecks } from './rls.int';
+import { type CheckResult, runRlsChecks } from './rls.int';
 
 /* eslint-disable no-console */
 
@@ -21,7 +22,7 @@ async function main(): Promise<void> {
   try {
     const appUrl = `postgres://${APP_ROLE}:${APP_PASSWORD}@localhost:${db.port}/smartcatalogue`;
 
-    console.log('• Applying migrations + provisioning least-privilege app_user…');
+    console.log('• Applying migrations + provisioning least-privilege app_user…\n');
     await runMigrations({
       adminUrl: db.adminUrl,
       appRole: APP_ROLE,
@@ -29,23 +30,30 @@ async function main(): Promise<void> {
       migrationsFolder: path.resolve(process.cwd(), 'drizzle'),
     });
 
-    console.log('• Running RLS tenant-isolation checks…\n');
-    const results = await runRlsChecks(appUrl, db.adminUrl);
+    const suites: { title: string; results: CheckResult[] }[] = [
+      { title: 'RLS tenant isolation', results: await runRlsChecks(appUrl, db.adminUrl) },
+      { title: 'Auth (OTP, JWT, refresh rotation + reuse detection)', results: await runAuthChecks(appUrl) },
+    ];
 
     let failed = 0;
-    for (const result of results) {
-      if (!result.ok) failed++;
-      const mark = result.ok ? '✓' : '✗';
-      const detail = result.detail ? `  (${result.detail})` : '';
-      console.log(`  ${mark} ${result.name}${detail}`);
+    let total = 0;
+    for (const suite of suites) {
+      console.log(`▶ ${suite.title}`);
+      for (const result of suite.results) {
+        total++;
+        if (!result.ok) failed++;
+        const mark = result.ok ? '✓' : '✗';
+        const detail = result.detail ? `  (${result.detail})` : '';
+        console.log(`  ${mark} ${result.name}${detail}`);
+      }
+      console.log('');
     }
-    console.log('');
 
     if (failed > 0) {
-      console.error(`${failed}/${results.length} RLS checks FAILED.`);
+      console.error(`${failed}/${total} integration checks FAILED.`);
       process.exitCode = 1;
     } else {
-      console.log(`All ${results.length} RLS checks passed.`);
+      console.log(`All ${total} integration checks passed.`);
     }
   } finally {
     await db.stop();
