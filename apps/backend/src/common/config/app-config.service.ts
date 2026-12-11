@@ -26,4 +26,8 @@ export class AppConfigService {
   get corsOrigins(): string[] {
     return this.get('CORS_ORIGINS');
   }
+
+  get databaseUrl(): string {
+    return this.get('DATABASE_URL');
+  }
 }
